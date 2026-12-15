@@ -92,11 +92,26 @@ public class ElasticSearchV8Configuration {
             }
         }
 
-        if (credentialsProvider != null || sslContext != null) {
+        int maxConnPerRoute = properties.getRestClientMaxConnPerRoute();
+        int maxConnTotal = properties.getRestClientMaxConnTotal();
+        if (credentialsProvider != null
+                || sslContext != null
+                || maxConnPerRoute > 0
+                || maxConnTotal > 0) {
             CredentialsProvider finalCredentialsProvider = credentialsProvider;
             SSLContext finalSslContext = sslContext;
+            log.info(
+                    "Elasticsearch REST client pool: maxConnPerRoute={}, maxConnTotal={} (-1 = client default)",
+                    maxConnPerRoute,
+                    maxConnTotal);
             builder.setHttpClientConfigCallback(
                     httpClientBuilder -> {
+                        if (maxConnPerRoute > 0) {
+                            httpClientBuilder.setMaxConnPerRoute(maxConnPerRoute);
+                        }
+                        if (maxConnTotal > 0) {
+                            httpClientBuilder.setMaxConnTotal(maxConnTotal);
+                        }
                         if (finalCredentialsProvider != null) {
                             httpClientBuilder.setDefaultCredentialsProvider(
                                     finalCredentialsProvider);

@@ -40,6 +40,7 @@ import com.netflix.conductor.common.utils.ExternalPayloadStorage;
 import com.netflix.conductor.core.config.ConductorProperties;
 import com.netflix.conductor.core.exception.NotFoundException;
 import com.netflix.conductor.core.exception.TerminateWorkflowException;
+import com.netflix.conductor.core.exception.TransientException;
 import com.netflix.conductor.core.execution.TestDeciderService;
 import com.netflix.conductor.core.utils.ExternalPayloadStorageUtils;
 import com.netflix.conductor.dao.*;
@@ -60,6 +61,7 @@ public class ExecutionDAOFacadeTest {
     private IndexDAO indexDAO;
     private ExecutionDAOFacade executionDAOFacade;
     private ExternalPayloadStorageUtils externalPayloadStorageUtils;
+    private ConductorProperties properties;
 
     @Autowired private ObjectMapper objectMapper;
 
@@ -73,7 +75,7 @@ public class ExecutionDAOFacadeTest {
         ConcurrentExecutionLimitDAO concurrentExecutionLimitDAO =
                 mock(ConcurrentExecutionLimitDAO.class);
         PollDataDAO pollDataDAO = mock(PollDataDAO.class);
-        ConductorProperties properties = mock(ConductorProperties.class);
+        properties = mock(ConductorProperties.class);
         when(properties.isEventExecutionIndexingEnabled()).thenReturn(true);
         when(properties.isAsyncIndexingEnabled()).thenReturn(true);
         when(properties.isTaskIndexingEnabled()).thenReturn(true);
@@ -492,5 +494,36 @@ public class ExecutionDAOFacadeTest {
                 .verifyAndUpload(task, ExternalPayloadStorage.PayloadType.TASK_OUTPUT);
 
         executionDAOFacade.updateTask(task);
+    }
+
+    private TaskModel taskForIndexFailure() {
+        when(properties.isAsyncIndexingEnabled()).thenReturn(false);
+        doThrow(new RuntimeException("Connection lease request time out"))
+                .when(indexDAO)
+                .indexTask(any());
+        TaskModel task = new TaskModel();
+        task.setTaskId(UUID.randomUUID().toString());
+        task.setWorkflowInstanceId(UUID.randomUUID().toString());
+        task.setTaskType("INLINE");
+        task.setStatus(TaskModel.Status.COMPLETED);
+        return task;
+    }
+
+    @Test(expected = TransientException.class)
+    public void testUpdateTaskThrowsOnIndexFailure() {
+        TaskModel task = taskForIndexFailure();
+        try {
+            executionDAOFacade.updateTask(task);
+        } finally {
+            verify(executionDAO, times(1)).updateTask(task);
+        }
+    }
+
+    @Test
+    public void testUpdateTaskIgnoringIndexErrorsSwallowsIndexFailure() {
+        TaskModel task = taskForIndexFailure();
+        executionDAOFacade.updateTaskIgnoringIndexErrors(task);
+        verify(executionDAO, times(1)).updateTask(task);
+        verify(indexDAO, times(1)).indexTask(any());
     }
 }

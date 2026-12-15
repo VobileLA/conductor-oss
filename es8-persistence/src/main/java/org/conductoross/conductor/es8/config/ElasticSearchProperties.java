@@ -84,6 +84,16 @@ public class ElasticSearchProperties {
     /** The timeout in milliseconds used when requesting a connection from the connection manager */
     private int restClientConnectionRequestTimeout = -1;
 
+    /**
+     * Max pooled connections per route (per ES URL) in the REST client. The Apache async client
+     * default is 10, which a single busy server exhausts ("Connection lease request time out"). -1
+     * keeps the client default.
+     */
+    private int restClientMaxConnPerRoute = -1;
+
+    /** Max pooled connections in total in the REST client. -1 keeps the client default (30). */
+    private int restClientMaxConnTotal = -1;
+
     /** Used to control if index management is to be enabled or will be controlled externally */
     private boolean autoIndexManagementEnabled = true;
 
@@ -236,6 +246,22 @@ public class ElasticSearchProperties {
 
     public void setRestClientConnectionRequestTimeout(int restClientConnectionRequestTimeout) {
         this.restClientConnectionRequestTimeout = restClientConnectionRequestTimeout;
+    }
+
+    public int getRestClientMaxConnPerRoute() {
+        return restClientMaxConnPerRoute;
+    }
+
+    public void setRestClientMaxConnPerRoute(int restClientMaxConnPerRoute) {
+        this.restClientMaxConnPerRoute = restClientMaxConnPerRoute;
+    }
+
+    public int getRestClientMaxConnTotal() {
+        return restClientMaxConnTotal;
+    }
+
+    public void setRestClientMaxConnTotal(int restClientMaxConnTotal) {
+        this.restClientMaxConnTotal = restClientMaxConnTotal;
     }
 
     public boolean isAutoIndexManagementEnabled() {
