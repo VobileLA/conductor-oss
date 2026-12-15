@@ -18,7 +18,8 @@
 # ===========================================================================================================
 # 0. Build stage
 # ===========================================================================================================
-FROM node:lts AS builder
+# Pinned: node:lts (Node 26) no longer bundles corepack.
+FROM node:22 AS builder
 LABEL maintainer="Orkes OSS <oss@orkes.io>"
 
 COPY ui-next /conductor/ui-next
