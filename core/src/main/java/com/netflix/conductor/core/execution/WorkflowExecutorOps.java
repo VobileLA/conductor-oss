@@ -2080,7 +2080,9 @@ public class WorkflowExecutorOps implements WorkflowExecutor {
                         throw new NonTransientException(errorMsg, e);
                     }
                     startedSystemTasks = true;
-                    executionDAOFacade.updateTask(task);
+                    // An ES index failure here must not terminate the workflow: the task is
+                    // already stored, only its search copy is missing.
+                    executionDAOFacade.updateTaskIgnoringIndexErrors(task);
                 } else {
                     tasksToBeQueued.add(task);
                 }

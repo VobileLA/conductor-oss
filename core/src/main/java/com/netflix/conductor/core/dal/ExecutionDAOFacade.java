@@ -550,6 +550,20 @@ public class ExecutionDAOFacade {
      *     payload fails.
      */
     public void updateTask(TaskModel taskModel) {
+        updateTask(taskModel, true);
+    }
+
+    /**
+     * Same as {@link #updateTask(TaskModel)}, but a failure to index the task summary is logged and
+     * counted instead of thrown. The task is already persisted in the execution store when indexing
+     * runs, so the index is only a search copy. Used while scheduling tasks, where an exception
+     * terminates the whole workflow ("Error scheduling tasks") instead of being retried.
+     */
+    public void updateTaskIgnoringIndexErrors(TaskModel taskModel) {
+        updateTask(taskModel, false);
+    }
+
+    private void updateTask(TaskModel taskModel, boolean failOnIndexError) {
         if (taskModel.getStatus() != null) {
             if (!taskModel.getStatus().isTerminal()
                     || (taskModel.getStatus().isTerminal() && taskModel.getUpdateTime() == 0)) {
@@ -579,6 +593,11 @@ public class ExecutionDAOFacade {
                     String.format(
                             "Error updating task: %s in workflow: %s",
                             taskModel.getTaskId(), taskModel.getWorkflowInstanceId());
+            if (!failOnIndexError) {
+                LOGGER.warn("{} (index failure ignored, task is persisted)", errorMsg, e);
+                Monitors.recordDaoError("indexDao", "indexTaskIgnored");
+                return;
+            }
             LOGGER.error(errorMsg, e);
             throw new TransientException(errorMsg, e);
         }
