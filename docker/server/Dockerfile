@@ -35,7 +35,9 @@ RUN if [ "$PREBUILT" = "true" ]; then \
 # ===========================================================================================================
 # 1. UI builder stage
 # ===========================================================================================================
-FROM node:lts AS ui-builder
+# Pinned: node:lts moved to Node 26, which no longer bundles corepack (removed in Node 25).
+# Matches node-version in .github/workflows/ui-next-ci.yml and Dockerfile.next.
+FROM node:22 AS ui-builder
 
 ARG PREBUILT=false
 ARG SKIP_UI=false
