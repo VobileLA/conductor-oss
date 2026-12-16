@@ -13,6 +13,9 @@
 FROM azul/zulu-openjdk-debian:21 AS builder
 
 ARG PREBUILT=false
+# PREBUILT_JAR=true: use docker/server/libs/conductor-server.jar but still build the UI here
+# (ui-next/dist is excluded by .dockerignore, so PREBUILT=true would ship an empty UI).
+ARG PREBUILT_JAR=false
 ARG INDEXING_BACKEND=elasticsearch
 
 LABEL maintainer="Orkes OSS <oss@orkes.io>"
@@ -20,7 +23,7 @@ LABEL maintainer="Orkes OSS <oss@orkes.io>"
 COPY . /conductor
 WORKDIR /conductor
 
-RUN if [ "$PREBUILT" = "true" ]; then \
+RUN if [ "$PREBUILT" = "true" ] || [ "$PREBUILT_JAR" = "true" ]; then \
       rm -rf server/build/libs && mkdir -p server/build/libs && \
       cp docker/server/libs/conductor-server.jar server/build/libs/conductor-server-boot.jar && \
       echo "Using pre-built server JAR"; \
