@@ -19,6 +19,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.netflix.conductor.core.dal.ExecutionDAOFacade;
+import com.netflix.conductor.core.exception.NotFoundException;
 import com.netflix.conductor.core.listener.WorkflowStatusListener;
 import com.netflix.conductor.metrics.Monitors;
 import com.netflix.conductor.model.WorkflowModel;
@@ -34,6 +35,9 @@ public class ArchivingWithTTLWorkflowStatusListener implements WorkflowStatusLis
     private final int archiveTTLSeconds;
     private final int delayArchiveSeconds;
     private final ScheduledThreadPoolExecutor scheduledThreadPoolExecutor;
+
+    /** Delays before re-trying a failed archival; the original attempt is not counted. */
+    private static final long[] RETRY_DELAYS_SECONDS = {30, 120, 600};
 
     public ArchivingWithTTLWorkflowStatusListener(
             ExecutionDAOFacade executionDAOFacade, ArchivingWorkflowListenerProperties properties) {
@@ -111,12 +115,28 @@ public class ArchivingWithTTLWorkflowStatusListener implements WorkflowStatusLis
         private final String workflowName;
         private final WorkflowModel.Status status;
         private final ExecutionDAOFacade executionDAOFacade;
+        private final int attempt;
 
         DelayArchiveWorkflow(WorkflowModel workflow, ExecutionDAOFacade executionDAOFacade) {
-            this.workflowId = workflow.getWorkflowId();
-            this.workflowName = workflow.getWorkflowName();
-            this.status = workflow.getStatus();
+            this(
+                    workflow.getWorkflowId(),
+                    workflow.getWorkflowName(),
+                    workflow.getStatus(),
+                    executionDAOFacade,
+                    0);
+        }
+
+        private DelayArchiveWorkflow(
+                String workflowId,
+                String workflowName,
+                WorkflowModel.Status status,
+                ExecutionDAOFacade executionDAOFacade,
+                int attempt) {
+            this.workflowId = workflowId;
+            this.workflowName = workflowName;
+            this.status = status;
             this.executionDAOFacade = executionDAOFacade;
+            this.attempt = attempt;
         }
 
         @Override
@@ -127,8 +147,39 @@ public class ArchivingWithTTLWorkflowStatusListener implements WorkflowStatusLis
                 Monitors.recordWorkflowArchived(workflowName, status);
                 Monitors.recordArchivalDelayQueueSize(
                         scheduledThreadPoolExecutor.getQueue().size());
+            } catch (NotFoundException e) {
+                // Already removed from the execution store (another pod, the API or a cleanup).
+                LOGGER.debug("Workflow {} already removed, nothing to archive", workflowId);
             } catch (Exception e) {
-                LOGGER.error("Unable to archive workflow: {}", workflowId, e);
+                // Transient index/store errors (timeouts, pool exhaustion) used to drop the
+                // workflow from archival for good, leaving it in the execution store.
+                if (attempt < RETRY_DELAYS_SECONDS.length
+                        && !scheduledThreadPoolExecutor.isShutdown()) {
+                    long delay = RETRY_DELAYS_SECONDS[attempt];
+                    LOGGER.warn(
+                            "Unable to archive workflow: {} (attempt {}), retrying in {}s: {}",
+                            workflowId,
+                            attempt + 1,
+                            delay,
+                            e.toString());
+                    Monitors.recordDaoError("archival", "retry");
+                    scheduledThreadPoolExecutor.schedule(
+                            new DelayArchiveWorkflow(
+                                    workflowId,
+                                    workflowName,
+                                    status,
+                                    executionDAOFacade,
+                                    attempt + 1),
+                            delay,
+                            TimeUnit.SECONDS);
+                } else {
+                    Monitors.recordDaoError("archival", "gaveUp");
+                    LOGGER.error(
+                            "Unable to archive workflow: {} after {} attempts",
+                            workflowId,
+                            attempt + 1,
+                            e);
+                }
             }
         }
     }

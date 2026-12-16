@@ -247,6 +247,39 @@ public class ExecutionDAOFacadeTest {
     }
 
     @Test
+    public void testArchiveWorkflowIndexesSummaryWhenWorkflowDocMissing() throws Exception {
+        InputStream stream = TestDeciderService.class.getResourceAsStream("/completed.json");
+        WorkflowModel workflow = objectMapper.readValue(stream, WorkflowModel.class);
+
+        when(executionDAO.getWorkflow(anyString(), anyBoolean())).thenReturn(workflow);
+        doThrow(new NotFoundException("not in index"))
+                .when(indexDAO)
+                .updateWorkflow(anyString(), any(), any());
+
+        executionDAOFacade.removeWorkflow("workflowId", true);
+
+        verify(indexDAO, times(1)).indexWorkflow(any());
+        verify(indexDAO, times(2)).updateWorkflow(anyString(), any(), any());
+        verify(executionDAO, times(1)).removeWorkflow(anyString());
+    }
+
+    @Test
+    public void testArchiveWorkflowIndexesSummaryWhenTaskDocMissing() throws Exception {
+        InputStream stream = TestDeciderService.class.getResourceAsStream("/completed.json");
+        WorkflowModel workflow = objectMapper.readValue(stream, WorkflowModel.class);
+
+        when(executionDAO.getWorkflow(anyString(), anyBoolean())).thenReturn(workflow);
+        doThrow(new NotFoundException("not in index"))
+                .when(indexDAO)
+                .updateTask(anyString(), anyString(), any(), any());
+
+        executionDAOFacade.removeWorkflow("workflowId", true);
+
+        verify(indexDAO, times(15)).indexTask(any());
+        verify(executionDAO, times(1)).removeWorkflow(anyString());
+    }
+
+    @Test
     public void testArchiveWorkflowPatchesTerminalSummaryWithoutUpdateTime() {
         WorkflowDef workflowDef = new WorkflowDef();
         workflowDef.setName("keyword_music_fingerprinting_process_pex");

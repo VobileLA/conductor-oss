@@ -468,8 +468,31 @@ public class ExecutionDAOFacade {
         if (summary.getEndTime() != null) {
             addArchiveField(keys, values, "executionTime", summary.getExecutionTime());
         }
-        indexDAO.updateWorkflow(
-                workflow.getWorkflowId(), keys.toArray(new String[0]), values.toArray());
+        String[] keyArray = keys.toArray(new String[0]);
+        Object[] valueArray = values.toArray();
+        try {
+            indexDAO.updateWorkflow(workflow.getWorkflowId(), keyArray, valueArray);
+        } catch (NotFoundException e) {
+            // With async indexing the workflow document may never have reached the index (write
+            // dropped on a full queue or lost on restart) or may not be flushed yet. Failing here
+            // leaves the workflow in the execution store forever, so write the summary
+            // synchronously and archive anyway.
+            Monitors.recordDaoError("indexDao", "archiveWorkflowDocMissing");
+            LOGGER.warn(
+                    "Workflow {} not in index during archival, indexing summary before removal",
+                    workflow.getWorkflowId());
+            indexDAO.indexWorkflow(summary);
+            try {
+                indexDAO.updateWorkflow(workflow.getWorkflowId(), keyArray, valueArray);
+            } catch (NotFoundException retryNotFound) {
+                // Summary is queued for the index but not visible yet: the search copy exists
+                // without rawJSON. Removing from the execution store is preferred over keeping
+                // the workflow there indefinitely.
+                LOGGER.warn(
+                        "Workflow {} summary indexed without rawJSON (document not visible yet)",
+                        workflow.getWorkflowId());
+            }
+        }
     }
 
     private static void addArchiveField(
@@ -655,11 +678,22 @@ public class ExecutionDAOFacade {
             if (task.getStatus().isTerminal()) {
                 // Only allow archival if task is in terminal state
                 // DO NOT archive async, since if archival errors out, task data will be lost
-                indexDAO.updateTask(
-                        workflow.getWorkflowId(),
-                        task.getTaskId(),
-                        new String[] {ARCHIVED_FIELD},
-                        new Object[] {true});
+                try {
+                    indexDAO.updateTask(
+                            workflow.getWorkflowId(),
+                            task.getTaskId(),
+                            new String[] {ARCHIVED_FIELD},
+                            new Object[] {true});
+                } catch (NotFoundException e) {
+                    // Async indexing writes task documents only when the workflow ends and drops
+                    // them when its queue is full. Index the summary instead of blocking removal.
+                    Monitors.recordDaoError("indexDao", "archiveTaskDocMissing");
+                    LOGGER.debug(
+                            "Task {} of workflow {} not in index during archival, indexing summary",
+                            task.getTaskId(),
+                            workflow.getWorkflowId());
+                    indexDAO.indexTask(new TaskSummary(task.toTask()));
+                }
             } else if (task.getStatus() == TaskModel.Status.SCHEDULED) {
                 // SCHEDULED tasks may not have been canceled yet (e.g. if cancelNonTerminalTasks
                 // failed for this task). Skip archival to allow the rest of the workflow removal
