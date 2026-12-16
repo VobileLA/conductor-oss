@@ -13,6 +13,7 @@
 package com.netflix.conductor.core.dal;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -427,33 +428,9 @@ public class ExecutionDAOFacade {
             throws JsonProcessingException {
         if (archiveWorkflow) {
             if (workflow.getStatus().isTerminal()) {
-                // Only allow archival if workflow is in terminal state
-                // DO NOT archive async, since if archival errors out, workflow data will be lost
-                String[] keys = {RAW_JSON_FIELD, ARCHIVED_FIELD};
-                Object[] values = {objectMapper.writeValueAsString(workflow), true};
-                try {
-                    indexDAO.updateWorkflow(workflow.getWorkflowId(), keys, values);
-                } catch (NotFoundException e) {
-                    // With async indexing the workflow document may never have reached the index
-                    // (write dropped on a full queue or lost on restart) or may not be flushed yet.
-                    // Failing here leaves the workflow in the execution store forever, so write
-                    // the summary synchronously and archive anyway.
-                    Monitors.recordDaoError("indexDao", "archiveWorkflowDocMissing");
-                    LOGGER.warn(
-                            "Workflow {} not in index during archival, indexing summary before removal",
-                            workflow.getWorkflowId());
-                    indexDAO.indexWorkflow(new WorkflowSummary(workflow.toWorkflow()));
-                    try {
-                        indexDAO.updateWorkflow(workflow.getWorkflowId(), keys, values);
-                    } catch (NotFoundException retryNotFound) {
-                        // Summary is queued for the index but not visible yet: the search copy
-                        // exists without rawJSON. Removing from the execution store is preferred
-                        // over keeping the workflow there indefinitely.
-                        LOGGER.warn(
-                                "Workflow {} summary indexed without rawJSON (document not visible yet)",
-                                workflow.getWorkflowId());
-                    }
-                }
+                // Only allow archival if workflow is in terminal state.
+                // Do not archive async: a failed index write must leave the workflow in Redis.
+                archiveWorkflowInIndex(workflow);
             } else {
                 throw new IllegalArgumentException(
                         String.format(
@@ -463,6 +440,66 @@ public class ExecutionDAOFacade {
         } else {
             // Not archiving, also remove workflow from index
             indexDAO.asyncRemoveWorkflow(workflow.getWorkflowId());
+        }
+    }
+
+    /**
+     * Writes the archived body and the terminal search summary in one partial update.
+     *
+     * <p>Live indexing replaces the whole summary document through an unversioned bulk request, so
+     * an older RUNNING snapshot can be applied after the terminal one. Archival runs later and is
+     * the write the search document keeps. {@code updateTime} is not included: the index layer
+     * skips a partial update whose {@code updateTime} is older than the indexed document, and that
+     * skip would drop {@code rawJSON} before Redis removal.
+     */
+    private void archiveWorkflowInIndex(WorkflowModel workflow) throws JsonProcessingException {
+        WorkflowSummary summary = new WorkflowSummary(workflow.toWorkflow());
+        List<String> keys = new ArrayList<>();
+        List<Object> values = new ArrayList<>();
+        addArchiveField(keys, values, RAW_JSON_FIELD, objectMapper.writeValueAsString(workflow));
+        addArchiveField(keys, values, ARCHIVED_FIELD, true);
+        addArchiveField(keys, values, "status", summary.getStatus());
+        addArchiveField(keys, values, "endTime", summary.getEndTime());
+        addArchiveField(keys, values, "output", summary.getOutput());
+        addArchiveField(keys, values, "reasonForIncompletion", summary.getReasonForIncompletion());
+        addArchiveField(
+                keys, values, "failedReferenceTaskNames", summary.getFailedReferenceTaskNames());
+        addArchiveField(keys, values, "failedTaskNames", summary.getFailedTaskNames());
+        if (summary.getEndTime() != null) {
+            addArchiveField(keys, values, "executionTime", summary.getExecutionTime());
+        }
+        String[] keyArray = keys.toArray(new String[0]);
+        Object[] valueArray = values.toArray();
+        try {
+            indexDAO.updateWorkflow(workflow.getWorkflowId(), keyArray, valueArray);
+        } catch (NotFoundException e) {
+            // With async indexing the workflow document may never have reached the index (write
+            // dropped on a full queue or lost on restart) or may not be flushed yet. Failing here
+            // leaves the workflow in the execution store forever, so write the summary
+            // synchronously and archive anyway.
+            Monitors.recordDaoError("indexDao", "archiveWorkflowDocMissing");
+            LOGGER.warn(
+                    "Workflow {} not in index during archival, indexing summary before removal",
+                    workflow.getWorkflowId());
+            indexDAO.indexWorkflow(summary);
+            try {
+                indexDAO.updateWorkflow(workflow.getWorkflowId(), keyArray, valueArray);
+            } catch (NotFoundException retryNotFound) {
+                // Summary is queued for the index but not visible yet: the search copy exists
+                // without rawJSON. Removing from the execution store is preferred over keeping
+                // the workflow there indefinitely.
+                LOGGER.warn(
+                        "Workflow {} summary indexed without rawJSON (document not visible yet)",
+                        workflow.getWorkflowId());
+            }
+        }
+    }
+
+    private static void addArchiveField(
+            List<String> keys, List<Object> values, String key, Object value) {
+        if (value != null) {
+            keys.add(key);
+            values.add(value);
         }
     }
 

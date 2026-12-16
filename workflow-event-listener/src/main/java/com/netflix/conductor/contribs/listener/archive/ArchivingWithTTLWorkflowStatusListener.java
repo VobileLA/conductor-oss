@@ -153,7 +153,8 @@ public class ArchivingWithTTLWorkflowStatusListener implements WorkflowStatusLis
             } catch (Exception e) {
                 // Transient index/store errors (timeouts, pool exhaustion) used to drop the
                 // workflow from archival for good, leaving it in the execution store.
-                if (attempt < RETRY_DELAYS_SECONDS.length && !scheduledThreadPoolExecutor.isShutdown()) {
+                if (attempt < RETRY_DELAYS_SECONDS.length
+                        && !scheduledThreadPoolExecutor.isShutdown()) {
                     long delay = RETRY_DELAYS_SECONDS[attempt];
                     LOGGER.warn(
                             "Unable to archive workflow: {} (attempt {}), retrying in {}s: {}",
